@@ -1,17 +1,23 @@
-import os
-import yt_dlp
-import webvtt as vtt
 import customtkinter as ctk
-import requests
-import math
 import pywinstyles as pws
+import threading
 
-from pprint import pprint
+import requests
+import yt_dlp
+
+import os
+import webvtt as vtt
 
 appdata_path = os.getenv('APPDATA')
 music_path = os.path.join(appdata_path,"placeify","music")
 deno_path = ""
 
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+                  "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept-Language": "en-US,en;q=0.9",
+    "Referer": "https://www.youtube.com/",
+}
 
 class SubTitleRenderer:
     def __init__(self, root):
@@ -64,11 +70,7 @@ class SubTitleRenderer:
 
         for cue in subtitles:
             lyric_widget = ctk.CTkLabel(self.root,text=cue.text, font=("",24,"bold"),anchor="w",wraplength=350)
-
-            s_hours, s_mins, s_secs = cue.start.split(":")
-            #e_hours, e_mins, e_secs = cue.end.split(":")
-            starttime = int(s_hours)*3600 + int(s_mins)*60 + float(s_secs) #time -> seconds
-            #endtime = int(e_hours)*3600 + int(e_mins)*60 + float(e_secs)
+            starttime = cue.start_in_seconds
 
             self.lyrics.append({
                 "start":starttime,
@@ -81,8 +83,6 @@ class SubTitleRenderer:
     def lift(self):
         for data in self.lyrics:
             data["widget"].lift()
-
-            
 
 
 def get_eng_subtitles(options):
@@ -101,7 +101,9 @@ def download_sub_options(url):
         "skip_download": True,
         "noplaylist": True,
         "quiet": True,
-        "js_runtimes": {"deno": {"path": deno_path}},   # see note below
+        "retries": 1,
+        "extractor_retries": 1,
+        "js_runtimes": {"deno": {"path": deno_path}},
         "remote_components": ["ejs:github"],
     }
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -117,14 +119,21 @@ def download_sub_options(url):
     return info.get("subtitles")
     
 
-def download_subtitles(url):
-    captions = None
+def download_subtitle(url):
     try:
-        captions = requests.api.get(url).text
-    except:
+        r = requests.get(url, headers=HEADERS, timeout=15,)
+    except requests.RequestException as e:
+        print(f"subtitle request failed: {e}")
         return False
 
-    return captions
+    text = r.text
+    text = r.content.decode("utf-8-sig", errors="replace")
+    if r.status_code != 200 or not text.lstrip().startswith("WEBVTT"):
+        print(f"subtitle download rejected: status {r.status_code}, "
+              f"type {r.headers.get('Content-Type')}, starts with {text[:80]!r}")
+        return False
+
+    return text
 
 def format_sub(sub):
     subtitles = []
@@ -134,7 +143,8 @@ def format_sub(sub):
                 "lang": lang_code,
                 "ext": current.get("ext"),
                 "url": current["url"],
-                "name": current.get("name") or lang_code,
+                "name": current.get("name"),
+                "code": lang_code
             })
     return subtitles
 
@@ -155,14 +165,16 @@ def download_vtt_subtitles(URL_or_query):
         print("ERROR: "+str(e))
         return e
 
-    formatted_sub = format_sub(subtitle_options)
-    vtt_subs = filter_vtt(formatted_sub)
+    if subtitle_options:
+        formatted_sub = format_sub(subtitle_options)
+        vtt_subs = filter_vtt(formatted_sub)
+    else:
+        return "No captions avalable or caption type not supported."
 
     if vtt_subs == []:
         return "No captions avalable or caption type not supported."
 
     return vtt_subs
-
 
 def center_rel_widget(widget, rel_width, rel_height=None):
 
@@ -182,6 +194,7 @@ def center_rel_widget(widget, rel_width, rel_height=None):
 
 class SubUI:
     def __init__(self,root):
+        self.root = root
         self.IMPORTING = "importing"
         self.LANG = "lang"
         self.DOWNLOADING = "downloading"
@@ -200,19 +213,30 @@ class SubUI:
         self.lang_reccomended = ctk.CTkLabel(self.import_frame,text="Reccomended",font=("",13,"normal"),anchor="w",height=9)
         self.lang_optionframe = ctk.CTkScrollableFrame(self.import_frame,fg_color="#090909")
 
-    def select_language(self,name, url, filename):
+    def select_language(self, name, url, filename):
         self.set_UI(self.DOWNLOADING, name)
         self.clear_lang_widgets()
 
-        captions = download_subtitles(url)
-        self.set_UI(self.SUCCSESS)
-        if captions:
-            with open(os.path.join(music_path, filename+".vtt"), "w",encoding="utf-8") as f:
-                f.write(captions)
-        else:
-            self.import_status.configure(text="failed to download subtitles.")
+        output_file = os.path.join(music_path, filename + ".vtt")
 
-        
+        def work():
+            captions = download_subtitle(url)
+
+            def finish():
+                self.import_progress.stop()
+                if captions:
+                    with open(output_file, "w", encoding="utf-8") as f:
+                        f.write(captions)
+                    self.set_UI(self.SUCCSESS)
+                else:
+                    self.set_UI(None)
+                    self.import_status.pack(pady=(100, 10))
+                    self.import_status.configure(
+                        text="Couldn't download these subtitles.\nYouTube may be rate limiting the request.\nTry again later or pick another language.",
+                        font=("", 13, "normal"))
+            self.root.after(0, finish)  # UI updates must run on the main thread
+
+        threading.Thread(target=work, daemon=True).start()
 
     def set_UI(self,type, extra=""):
         self.import_status.pack_forget()
@@ -257,13 +281,13 @@ class SubUI:
         if eng != []:
             self.lang_reccomended.pack(pady=1,padx=5,fill=ctk.X)
             for lang in eng:
-                option_button = ctk.CTkButton(self.import_frame,text=lang["name"],height=9,fg_color="#0E0E0E",anchor="w",hover_color="#424242", command=lambda n=lang["name"],u=lang["url"]: self.select_language(n,u,filename))
+                option_button = ctk.CTkButton(self.import_frame,text=lang["name"],height=9,fg_color="#0E0E0E",anchor="w",hover_color="#424242", command=lambda n=lang["code"],u=lang["url"]: self.select_language(n,u,filename))
                 option_button.pack(pady=1,padx=5,fill=ctk.X)
                 self.language_widgets.append(option_button)
 
         self.lang_optionframe.pack(pady=2,padx=5,fill=ctk.BOTH)
 
         for lang in options:
-            option_button = ctk.CTkButton(self.lang_optionframe,text=lang["name"],height=9,fg_color="#202020",anchor="w",hover_color="#424242", command=lambda n=lang["name"],u=lang["url"]: self.select_language(n,u,filename))
+            option_button = ctk.CTkButton(self.lang_optionframe,text=lang["name"],height=9,fg_color="#202020",anchor="w",hover_color="#424242", command=lambda n=lang["code"],u=lang["url"]: self.select_language(n,u,filename))
             option_button.pack(pady=1,fill=ctk.X)
             self.language_widgets.append(option_button)
