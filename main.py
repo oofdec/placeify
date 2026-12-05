@@ -145,6 +145,7 @@ def build_library_index(create_anyways=False):
     reserve = library_data.copy()
     library_data.clear()
 
+    print(not os.path.exists(library_path) or create_anyways)
     if not os.path.exists(library_path) or create_anyways:
         print("ℹ️ rebuilding library index...")
         songs = os.listdir(music_path)
@@ -188,9 +189,9 @@ def build_library_index(create_anyways=False):
                     "lenght":song_lenght
                 })
 
-            with open(library_path, "w") as f: #write data regardless
-                f.write(json.dumps(library_data))
-            print("✅ library index saved!")
+        with open(library_path, "w") as f: #write data regardless
+            f.write(json.dumps(library_data))
+        print("✅ library index saved!")
     else:
         print("ℹ️ library index already exists")
 
