@@ -9,6 +9,8 @@ Features:
 - 🔀 Shuffle + loop
 - ➡️ Next/previous track
 - 🖼️ Thumbnail support
+- Subtitle Support
+- Mini-player avalable
 - 🫧 Clean, modern UI with VERY cool animations
 - 🔧 Fully open‑source
 - 🪟 Windows EXE build available (no linux, sorry...)
