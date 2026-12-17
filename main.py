@@ -10,21 +10,19 @@ from PIL import Image, ImageDraw
 import pywinstyles
 
 from mutagen import File
+from mutagen.easyid3 import EasyID3
 from mutagen.id3 import ID3
 from mutagen.mp3 import MP3
 from mutagen.wave import WAVE
-
 from mutagen.oggvorbis import OggVorbis
 
-from mutagen.easyid3 import EasyID3
 from pygame import mixer
 
 import yt_dlp
 import requests
 from yt_dlp.utils import sanitize_filename
 
-import io
-import os, sys, gc
+import os, sys, gc, io, re
 from pathlib import Path
 import threading
 
@@ -35,7 +33,6 @@ import json
 import ctypes
 import subprocess
 import random
-import re
 
 from pprint import pprint
 
@@ -43,12 +40,10 @@ import assets.dependancies.changelogs as changelogs
 import assets.dependancies.ui.home_ui as home_ui
 import assets.dependancies.multinstance as mutinstance
 import assets.dependancies.sub as sub
+from assets.dependancies.miniplayer import MiniPlayerInterface
 
-#WRITE THE DOCS
+
 # HIGHEST PRIORITY:
-    #add customizatino opeions for corner radius on songframe
-    #add check option to play focus animations
-
 
 # SECOND PRIORITY
     # add an "organize" button to the songframes option button, and a menu ofc,
@@ -63,7 +58,7 @@ import assets.dependancies.sub as sub
     #advanced bookmark editor (select bookmarks - renaming func, moving, deleting)
     # full edit menu  - title, image, author
 
-    # mutiscreen support
+    # mutiscreen support - i guess i KINDA did that..? you can have the uh miniplayer go on another screen if its set to extend.
 
 app_arguments = sys.argv
 def init_passes():
@@ -75,24 +70,25 @@ def init_passes():
         CREATE_NO_WINDOW = 0
         mb.showwarning("Untested platform",f"You are running this app on a unsuported OS, ({sys.platform}) expect bugs and errors.")
 
-APP_VERSION = 17
+APP_VERSION = 18
 default_settings = {
-                    "scroll_speed":0.08,
-                    "blur_amount":0.25,
-                    "infobar_opacity":1,
-                    "use_disc":True,
-                    "load_imgs":True,
-                    "img_que":False,
-                    "console_startup":False,
-                    "version":APP_VERSION,
-                    "openwidth_assigned":False,
-                    "volume":0.5,
-                    "image_compression":"Fit Resize",
-                    "font":"Arial",
-                    "subtitles":True,
-                    "focus_animations":True
-                    }
-
+    "scroll_speed":0.08,
+    "blur_amount":0.25,
+    "infobar_opacity":1,
+    "use_disc":True,
+    "load_imgs":True,
+    "img_que":False,
+    "console_startup":False,
+    "version":APP_VERSION,
+    "openwidth_assigned":False,
+    "volume":0.5,
+    "image_compression":"Fit Resize",
+    "font":"Arial",
+    "subtitles":True,
+    "focus_animations":True,
+    "miniplayer_startup":False,
+    "miniplayer_geometry":"350x500+100+100"
+    }
 
 bookmarks = []         # bookmark placements {}
 bookmark_frames = []   # bookmark UI
@@ -115,7 +111,6 @@ library_path = os.path.join(appdata_path,"placeify","library.json")
 is_new_user = False
 is_transfering = False
 is_v12_format = False
-
 
 in_menu = False
 
@@ -152,7 +147,7 @@ def build_library_index(create_anyways=False):
 
         for song in songs:
             song_status = valid_audio_name(song)
-            if song_status:
+            if song_status == "song":
                 uploader = ""
                 song_lenght = 0
                 song_path = os.path.join(music_path,song)
@@ -202,11 +197,9 @@ def find_best_music_dir(): # this is so stable trust bro trust
 
     safe_create_appdata_save(settings_path,default_settings)
     safe_create_appdata_save(bookmarks_path,[])
+    safe_create_appdata_save(directorys_path,{music_path:[]})
+    safe_create_appdata_save(recents_path,[])
     build_library_index()
-
-    if is_new_user:
-        safe_create_appdata_save(directorys_path,{music_path:[]})
-        safe_create_appdata_save(recents_path,[])
 
     return music_path
 
@@ -218,12 +211,13 @@ valid_audio_tails = [
 
 def valid_audio_name(name):
     _, tail = os.path.splitext(name)
-    if not tail:
+
+    if tail == "":
         return "dir"
-    if tail in valid_audio_tails:
-        return tail
+    elif tail in valid_audio_tails:
+        return "song"
     else:
-        return False
+        return None
 
 # BASE INITS---MUSIC DIRS-----------------
 GLOBAL_MUSIC_DIR = find_best_music_dir()
@@ -257,6 +251,9 @@ def get_exe_path():
 
 def update_presence(state, details):
     if not failed_presense and saved_settings["use_disc"]:
+        if state == "":
+            state = None
+
         try:
             rpc.update(
                 state=state,
@@ -264,8 +261,8 @@ def update_presence(state, details):
                 large_image="main",
                 large_text="LARGE TEXT"
             )
-        except:
-            pass
+        except Exception as e:
+            print("RPC Error:\n"+str(e))
 
 def truncate_string(text, limit = 125):
     if len(text) <= limit:
@@ -283,8 +280,8 @@ def connect_presence():
 
             rpc.connect()
             rpc.update(
-                state="in the menus",
-                details="chooseing a song",
+                state=random.choice(["chudding out", "selecting a song..", "doin nothing", "placeing it rn"]),
+                details="in the menus",
                 large_image="main",
                 large_text="large text"
             )
@@ -303,37 +300,33 @@ def safeload_song(name, usedir=False, get_artist=False):
         song_dir = name
     else:
         song_dir = os.path.join(music_path,name)
+    name = os.path.basename(song_dir)
 
     uploader = ""
     image_data = None
 
-    if safe_settings_grab("load_imgs"):
-        try:
-            audio = ID3(song_dir)
-
-            try:
-                if get_artist:
-                    uploader = audio.get("TPE1").text[0]
-                else:
-                    uploader = ""
-            except:
-                pass
-            try:
-                for tag in audio.values():
-                    if tag.FrameID == "APIC":
-                        image_data = tag.data
-                        break                                                          
-            except Exception:
-                image_data = Image.new("RGB",(1,1))                                                                   
-            if image_data:
-                image_data = Image.open(io.BytesIO(image_data))
-            else:
-                image_data = Image.new("RGB",(1,1))
-        except Exception as e:
-            print(f"failed to grab song {name} due to the following exception: {e}")
-            image_data = Image.new("RGB",(1,1),"#1E0000")
-    else:
+    try:
+        audio = ID3(song_dir)
+    except: #no ID3 tag
         image_data = Image.new("RGB",(1,1),"#000000")
+        return [image_data, song_dir, name, uploader]
+    
+    try:
+        if get_artist:
+            uploader = audio.get("TPE1").text[0]
+        else:
+            uploader = ""
+    except:
+        pass
+
+    try:
+        for tag in audio.values():
+            if tag.FrameID == "APIC":
+                image_data = Image.open(io.BytesIO(tag.data))
+                break
+    except Exception:
+        image_data = Image.new("RGB",(1,1))  
+
     return [image_data, song_dir, name, uploader]
 
 def safe_settings_grab(name):
@@ -456,7 +449,7 @@ def get_all_songs_used(dict:dict, include_folders=False):
 
         if not include_folders:
             for item in songs_in_cdir:
-                if valid_audio_name(item):
+                if valid_audio_name(item) == "song":
                     valid_songs.append(item)
         result.extend(valid_songs)
     return result
@@ -483,7 +476,7 @@ def songframe_template(name):
     #i tried adding rounded corners here, but even adding another frame cant "crop" it, its hard to explain but in short: it's not possible.
 
     image = folder_image if valid_audio_name(name) == "dir" and name != "<< Back" else None
-    title_label = ctk.CTkLabel(song_frame, text=f" {sanatize_UI_songname(name)} ", font=(GLOBAL_FONT, 20, "bold"), image=image,compound="right",corner_radius=10 if valid_audio_name(name) != "dir" else 0,fg_color="#2B2B2B",bg_color="#2A2929")
+    title_label = ctk.CTkLabel(song_frame, text=f" {sanatize_UI_songname(name)} ", font=(GLOBAL_FONT, 20, "bold"), image=image,compound="right",corner_radius=10 if valid_audio_name(name) == "song" else 0,fg_color="#2B2B2B",bg_color="#2A2929")
     pywinstyles.set_opacity(title_label,1,color="#2A2929")
     
     image_label.place(relx=0.5, rely=0.5, anchor="center")
@@ -528,10 +521,8 @@ def rebind_all_songframes():
                 song_frame.bind("<Button-1>", lambda event, idx="back": bind_songframe_button_thing(idx))
                 title_label.bind("<Button-1>", lambda event, idx="back": bind_songframe_button_thing(idx))
 
-            image_label.bind("<Enter>", bind_select_cursor)
-            title_label.bind("<Enter>", bind_select_cursor)
-            image_label.bind("<Leave>", bind_leave_cursor)
-            title_label.bind("<Leave>", bind_leave_cursor)
+            apply_hover_effects(image_label)
+            apply_hover_effects(title_label)
 
 def sanatize_UI_songname(name):
     name = os.path.basename(name)
@@ -539,17 +530,14 @@ def sanatize_UI_songname(name):
     name = head.strip()
     return name
 
-def sanatize_imported_songname(name): #every song stored inside the system should have a .mp3, it should only by removed when shown on the UI. 
+def sanatize_imported_songname(name): #oohohhh i dont like that..  #every song stored inside the system should have a .mp3, it should only by removed when shown on the UI. 
     name = os.path.basename(name)
 
-    audio_status = valid_audio_name(name)
-    if not audio_status:
+    if valid_audio_name(name) == "song":
         name += ".mp3"
     return name
 
 def lw_add_song(name, include_cdir=False, uploader=""): #im calling theese "lightweight" functions, they're designed to replace the constant full cache refresh that is currently used.
-    name = sanatize_imported_songname(name)
-
     exists_in_library = False
     for data in library_data:
         if data["name"] == name:
@@ -605,7 +593,6 @@ def lw_append_song_to_cdir(name):  #this should NOT be used      - edit: uh.. fo
     song_directorys[GLOBAL_MUSIC_DIR].append(name) # register to directory
     song_directorys[GLOBAL_MUSIC_DIR].sort() #sort
     
-
     reset_menu_layers()
 
 def direct_children(parent, paths):
@@ -645,7 +632,7 @@ def compile_music_cache():
 
         if audio_type == "dir":
             all_songs.append((Image.new("RGBA",size=(1,1)),None,songname,""))
-        elif audio_type:
+        elif audio_type == "song":
             song_data = safeload_song(songname)
 
             if safe_settings_grab("load_imgs"):
@@ -701,6 +688,10 @@ def transfer_directory_to_library():
 
 if not is_new_user and is_transfering:
     transfer_directory_to_library() #so there IS a menu for this but i'm not using it cuz 1. too fast- 2. root isnt defined yet and it'd look weird to do it later so its fine really but you can still emulate the screen if you want, it's in changelogs.py
+
+def apply_hover_effects(widget):
+    widget.bind("<Enter>", lambda e:root.configure(cursor="hand2"))
+    widget.bind("<Leave>", lambda e:root.configure(cursor="arrow"))
 
 
 #SETTINGS RECALL------------------------------
@@ -792,12 +783,11 @@ def check_specalpath(path):
     if os.path.exists(path):
         print(f"✅ {path} Exists")
     else:
-        print(f"❌ {path} not found")
+        print(f"❌ {path} not found - expect errors when downloading ")
 
 print("🌟 special paths: -----------------")
 check_specalpath(deno_path)
 check_specalpath(ffmpeg_path)
-print("⚙️ settings recall: -----------------")
 
 ANSI_RE = re.compile(r'\x1b\[[0-9;]*m') #adachi rei?  no?  they sound alike..
 def download_progress_hook(d):
@@ -827,15 +817,16 @@ def reload_all_lib_songs():
     songs = os.listdir(music_path)
     for current_song in songs:
         audio_status = valid_audio_name(current_song)
-        if audio_status != "dir" and audio_status:
+        if audio_status == "song":
             all_library_songs.append(current_song)
 
 def download_youtube(url):
-    yt_import_console.insert(ctk.END,"Starting download...")
+    yt_import_console.insert(ctk.END, "Starting download...")
     root.update()
 
     ydl_opts = {
         "format": "bestaudio/best",
+
         "postprocessors": [
             {"key": "FFmpegExtractAudio", "preferredcodec": "mp3"},
             {"key": "FFmpegThumbnailsConvertor", "format": "jpg"},
@@ -849,15 +840,13 @@ def download_youtube(url):
         "remote_components": ["ejs:github"],
         "progress_hooks": [download_progress_hook],
         "noplaylist": not yt_playlist_check.get(),
-        "verbose": True
+        "verbose": True,
     }
-    
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=True)   # download and get info in one call
-        final_path = ydl.prepare_filename(info)       # this normally ends in .webm (original ext)
-        final_path = os.path.splitext(final_path)[0] + ".mp3"
 
-    return info, final_path
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        info = ydl.extract_info(url, download=True)
+
+    return info
 
 
 #-----------------------------------------------------------------------------------------------------------
@@ -903,7 +892,7 @@ play_start_time = 0  # time.time() when playback last started/resumed
 seed = random.randint(0,10000000) #i doooooooooo kinda need that for laterrrr....
 random.seed(seed) # i dunno, it didnt really feel random for me before \_=-=_/
 
-current_subtitle = sub.SubTitleRenderer(root)
+current_subtitle = sub.SubTitleRenderer(root, GLOBAL_FONT)
 #--------------------------------------------------------------------------------
 #FUNCTIONS ----------------------------------------------------------------------
 #--------------------------------------------------------------------------------
@@ -933,11 +922,15 @@ def manage_pause(customstate=None):
 
         seek_offset = get_current_track_pos()
         mixer.music.pause()
+
         pause_butt.configure(text="▶️")
+        miniplayer_interface.pause_button.configure(text="▶️")
     else:
         mixer.music.play(start=seek_offset)
         play_start_time = time.time()
+
         pause_butt.configure(text="⏸️")
+        miniplayer_interface.pause_button.configure(text="⏸️")
 
     pause_state.set(current_state)
 
@@ -952,7 +945,7 @@ def skip_next_song():
         PLAYING_INDEX = (PLAYING_INDEX+1)%(len(all_songs))
         FOCUS_INDEX = PLAYING_INDEX
 
-        if valid_audio_name(all_songs[sus_index][2]):
+        if valid_audio_name(all_songs[sus_index][2]) == "song":
             select_song(PLAYING_INDEX)
 
 
@@ -966,7 +959,7 @@ def skip_backwards_song():
         PLAYING_INDEX = (PLAYING_INDEX-1)%(len(all_songs))
         FOCUS_INDEX = PLAYING_INDEX
 
-        if valid_audio_name(all_songs[sus_index][2]):
+        if valid_audio_name(all_songs[sus_index][2]) == "song":
             select_song(PLAYING_INDEX)
 
 
@@ -981,7 +974,7 @@ def find_random_valid_song_in_dir(): #its messy- but still better then theoretic
     for song in all_songs:
         song_name = song[2]
         audio_status = valid_audio_name(song_name)
-        if audio_status != "dir" and audio_status and song_name != current_song:
+        if audio_status == "song" and song_name != current_song:
             valid_dirs.append(song_name)
 
     if len(valid_dirs) < 1:
@@ -1027,7 +1020,32 @@ def seek_pos(event):
             slider_value = current_s / (current_music_lenght / 1000)
             slider_value = max(0, min(1, slider_value)) # clamp so it can't run past the end of the track
 
-            timelime_label.configure(text=f"{calulate_seconds_strtime(current_s)} / {calulate_seconds_strtime(current_music_lenght//1000)}")
+            strtime = f"{calulate_seconds_strtime(current_s)} / {calulate_seconds_strtime(current_music_lenght//1000)}"
+            
+            timelime_label.configure(text=strtime)
+            miniplayer_interface.timeline_details.configure(text=strtime)
+
+        miniplayer_interface.timeline_slider.set(timeline_slider.get())
+
+def seek_pos_miniplayer(event):
+    if CURRENT_TRACKDATA != (): #make sure that there is even a song loaded
+        global seek_offset
+
+        manage_pause(True) # pause while scrubbing so nothing else fights over seek_offset 
+        current_s = get_current_track_pos()
+
+        if current_music_lenght > 0:
+            seek_offset = miniplayer_interface.timeline_slider.get() * (current_music_lenght / 1000)
+            slider_value = current_s / (current_music_lenght / 1000)
+            slider_value = max(0, min(1, slider_value)) # clamp so it can't run past the end of the track
+
+            strtime = f"{calulate_seconds_strtime(current_s)} / {calulate_seconds_strtime(current_music_lenght//1000)}"
+            
+            timelime_label.configure(text=strtime)
+            miniplayer_interface.timeline_details.configure(text=strtime)
+
+        timeline_slider.set(miniplayer_interface.timeline_slider.get())
+            
 
 #--------------------------------------------------------------------------------
 #UI FUNCTIONS -------------------------------------------------------------------
@@ -1087,15 +1105,18 @@ def save_settings():
         "load_imgs":use_thumbnails_check.get(),
         "console_startup":show_console_startup.get(),
         "infobar_opacity":infobar_opacity_slider.get(),
-        "version":default_settings["version"],
+        "version":APP_VERSION,
         "openwidth_assigned":openwith_menu_check.get(),
         "volume":volume_slider.get(),
         "image_compression":thumbnail_compression.get(),
         "font":font_option_optionmenu.get(),
         "subtitles":load_subtitles_check.get(),
-        "focus_animations":play_focus_animations_check.get()
-        
+        "focus_animations":play_focus_animations_check.get(),
+
+        "miniplayer_startup":miniplayer_startup_check.get(),
+        "miniplayer_geometry":mini_player_geometry,
         }
+    
     print(saved_settings)
     try:
         with open(settings_path, "w") as f:
@@ -1134,6 +1155,7 @@ def remove_timestamp(index):
     safe_save_appdata(bookmarks_path, json.dumps(bookmarks))
     reload_bookmark_manager_timestamps()
     reload_bookmarks()
+    reload_bookmarks_miniplayer()
 
 bookmark_manager_frames = [] #i hate this so much..     AND I HAATTEEE IIIIIIITTTTTT      i hate the way you make me feel.. SO ILL BREAK IITTTTT!!!!11!!!! ill break, ANYTHING THATS REAL!!!!!!
 def reload_bookmark_manager_timestamps():
@@ -1175,6 +1197,8 @@ def close_bookmark_manager():
     root.after(0,lambda: animate_close_menu(bookmark_menu,0,1,True))
 
 def restore_default_settings():
+    global mini_player_geometry
+
     scroll_speed_slider.set(default_settings["scroll_speed"])
     bg_blur_slider.set(default_settings["blur_amount"])
     infobar_opacity_slider.set(default_settings["infobar_opacity"])
@@ -1185,16 +1209,18 @@ def restore_default_settings():
     openwith_menu_check.select() if default_settings["openwidth_assigned"] else openwith_menu_check.deselect()
     load_subtitles_check.select() if default_settings["subtitles"] else load_subtitles_check.deselect()
     play_focus_animations_check.select() if default_settings["focus_animations"] else play_focus_animations_check.deselect()
+    miniplayer_startup_check.select() if default_settings["miniplayer_startup"] else miniplayer_startup_check.deselect()
 
     thumbnail_compression.set(default_settings["image_compression"])
     font_option_optionmenu.set(default_settings["font"])
     
-
     update_strip_thumbnails_warning()
     update_bluramount_text()
     update_infobar_opacity()
     update_scrollspeed_text()
     update_font(default_settings["font"])
+
+    mini_player_geometry = default_settings["miniplayer_geometry"]
 
 library_loaded = False
 library_open = False
@@ -1334,7 +1360,7 @@ def clean_directorys_from_sample(songs:list):
     results = []
     for song in songs:
         song_status = valid_audio_name(song)
-        if song_status and song_status != "dir":
+        if song_status == "song":
             results.append(song)
     return results
 
@@ -1381,8 +1407,7 @@ def load_recent_playlists():
 
         playlist_frame = ctk.CTkLabel(recent_playlists_frame,width=120,height=120,corner_radius=5,text="",image=song_image)
         playlist_frame.bind("<Button-1>",lambda event, n=current_playlist: request_recent_playlist(n))
-        playlist_frame.bind("<Enter>",bind_select_cursor)
-        playlist_frame.bind("<Leave>",bind_leave_cursor)
+        apply_hover_effects(playlist_frame)
 
         playlist_frame.place(x=10+(i*135))
 
@@ -1438,12 +1463,12 @@ def home_directory_viewer():
         #compile all_songs to be recent_songs, but the format should stay the same, theyre just rendered differently...
         all_songs.clear()
 
-        for songname in recent_songs:
+        for songname in recent_songs[0:24]:
             audio_status = valid_audio_name(songname)
 
             if audio_status == "dir":
                 all_songs.append((Image.new("RGBA",size=(1,1)),None,songname,""))
-            elif audio_status:
+            elif audio_status == "song":
                 all_songs.append(safeload_song(songname))
 
         reload_recents_directory_ui() #dont use regular GLOBAL_MUSIC_DIR
@@ -1518,7 +1543,7 @@ external_import_menu.place(relx=0.1,relwidth=0.8,rely=1,relheight=0.8)
 def import_external_song(path):
     name = external_song_songtitle.get()
     validity_status = valid_audio_name(name) #yes this is a word apparently
-    if validity_status:
+    if validity_status == "song":
         if all_songs == []:
             kickstart_song_systems()
 
@@ -1607,88 +1632,69 @@ def clear_co_songframes():
     for frame in co_songframes:
             frame.destroy()
 
-def hover_top_song(event=None): #ill make a beter system for this later
-    root.configure(cursor="hand2")
-def leave_top_song(event=None): 
-    root.configure(cursor="arrow")
-
 def select_top_song(event=None):
     if current_top_co_song:
         select_song(songdir=os.path.join(music_path,current_top_co_song["name"]), replay_prevention=True)
 
 
 current_top_co_song = None
-def co_menu(event=None):
+def co_menu(event=None, custom_creator=None):
     global current_top_co_song
     clear_co_songframes()
-    creator = song_creator_text.cget("text") 
+
+    if custom_creator:
+        creator = custom_creator
+    else:
+        creator = get_creator_by_songname(CURRENT_TRACKDATA[2])
+        
     if creator != "":
         creator_title_label.configure(text=" "+creator)
 
-        creator_songs_data = [
-            song for song in library_data
-            if song["uploader"] == creator
-        ]
-
-        top_song = max(
-            creator_songs_data,
-            key=lambda song: song["playback"]
-        )
-
-        current_top_co_song = top_song
-
         creator_songs = []
-        for data in library_data:
-            if creator in data["uploader"]: # this was an typing accident but it's better and i wouldn't have thought of it on my own so  yeah
-                creator_songs.append(data["name"])
+        for song in library_data:
+            lib_creator = song["uploader"]
+            if creator in lib_creator:
+                creator_songs.append(song)
 
-        creator_count_lenght = len(creator_songs)
-        creator_count_label.configure(text=f"   {creator_count_lenght} Song{"s" if creator_count_lenght > 1 else ""}")
-
-        random.seed(seed)
-        try:
-            creator_representation = random.choice(creator_songs)
-        except:
-            return #no songs by creator, shouldn't happen but i did so like... yeah
         
-        try:
-            songdata = safeload_song(creator_representation)
-            songimage = songdata[0]
+        creator_count_lenght = len(creator_songs)
+        print(creator_count_lenght)
+        print(creator_count_lenght >= 1)
+        if creator_count_lenght >= 1:
+            top_song = max(creator_songs,key=lambda song: song["playback"])
+            current_top_co_song = top_song #saved for later
+            creator_count_label.configure(text=f"   {creator_count_lenght} Song{"s" if creator_count_lenght > 1 else ""}")
 
+            random.seed(seed)
+            creator_representation = random.choice(creator_songs)["name"]
+
+            songimage = safeload_song(creator_representation)[0]
             songimage = fit_image_vertically_to_frame(songimage,700)
             songimage = strip_songframe_image(songimage,700,100)
-
-            ctkimage = ctk.CTkImage(songimage,size=songimage.size)
-            creator_bg_label.configure(image=ctkimage)
-        except:
-            pass
-        try:
-            top_songdata = safeload_song(top_song["name"])
-            top_songimage = top_songdata[0]
-        
+            top_songimage = safeload_song(top_song["name"])[0]
             top_songimage = crop_square_image(top_songimage,120)
             top_songimage = round_image(top_songimage,12)
 
+            ctkimage = ctk.CTkImage(songimage,size=songimage.size)
             top_ctkimage = ctk.CTkImage(top_songimage,size=top_songimage.size)
+            creator_bg_label.configure(image=ctkimage)
             co_top_song_imagelabel.configure(image=top_ctkimage)
-        except Exception as e:
-            print(e)
 
-        co_top_song_title_label.configure(text=sanatize_UI_songname(top_song["name"]))
-        co_top_song_playcount.configure(text="Playback Count: "+str(top_song["playback"]))
-        
-        for song_name in creator_songs:
-            songframe = ctk.CTkButton(co_scrollframe,text=sanatize_UI_songname(song_name),anchor="w", fg_color="#1A1A1A", hover_color="#101010", font=(GLOBAL_FONT, 14,"bold"), command=lambda n=song_name: select_song(songdir=os.path.join(music_path,n), replay_prevention=True))
-            songframe.pack(padx=5,fill="x", pady=3)
+            co_top_song_title_label.configure(text=truncate_string(sanatize_UI_songname(top_song["name"]),30))
+            co_top_song_playcount.configure(text="Playback Count: "+str(top_song["playback"]))
+            
+            for song in creator_songs:
+                song_name = song["name"]
+                songframe = ctk.CTkButton(co_scrollframe,text=sanatize_UI_songname(song_name),anchor="w", fg_color="#1A1A1A", hover_color="#101010", font=(GLOBAL_FONT, 14,"bold"), command=lambda n=song_name: select_song(songdir=os.path.join(music_path,n), replay_prevention=True))
+                songframe.pack(padx=5,fill="x", pady=3)
 
-            co_songframes.append(songframe)
-        co_scrollframe._parent_canvas.yview_moveto(0)
+                co_songframes.append(songframe)
+            co_scrollframe._parent_canvas.yview_moveto(0)
 
-        #get_average_color()
-        reset_menu_layers()
+            reset_menu_layers()
 
-        co_backframe.place(relwidth=1,relheight=1)
-        animate_open_menu(co_backframe, -1, 0, True)
+            co_backframe.place(relwidth=1,relheight=1)
+            animate_open_menu(co_backframe, -1, 0, True)
 
 #creator only menu:
 
@@ -1714,8 +1720,7 @@ co_scrollframe.place(y=170,x=400)
 co_top_song_imagelabel = ctk.CTkLabel(co_frame,text="",width=120,height=120, image=None)
 co_top_song_imagelabel.place(y=190,x=45)
 
-co_top_song_imagelabel.bind("<Enter>", hover_top_song)
-co_top_song_imagelabel.bind("<Leave>", leave_top_song)
+apply_hover_effects(co_top_song_imagelabel)
 co_top_song_imagelabel.bind("<Button-1>", select_top_song)
 
 co_top_song_label = ctk.CTkLabel(co_frame,text="Top Song",font=(GLOBAL_FONT,21,"bold"))
@@ -1847,7 +1852,7 @@ def export_song_directorys():
                 export_location = os.path.join(target_export_directory,song)
 
                 audio_status = valid_audio_name(song)
-                if audio_status and audio_status != "dir":
+                if audio_status == "song":
                     try:
                         shutil.copy(source_location,export_location)
                     except:
@@ -1860,6 +1865,7 @@ def get_all_descendants(parent): #weird but ok
         all_widgets.append(child)
         all_widgets.extend(get_all_descendants(child))
     return all_widgets
+
 
 
 ###---------------------------------------------------------------------------------
@@ -1892,36 +1898,84 @@ def update_font(event=None):
                 pass
 update_font(safe_settings_grab("font"))
 
+def set_volume_slider(event=None):
+    volume = volume_slider.get()
 
-settmenu = ctk.CTkScrollableFrame(root,border_width=2,bg_color="#474747")
+    mixer.music.set_volume(volume)
+    miniplayer_interface.volume_slider.set(volume)
 
-setting_title = ctk.CTkLabel(settmenu,text="Settings",font=(GLOBAL_FONT,28,"bold"))
-setting_title.pack(anchor="w")
+def set_volume_from_miniplyer(event=None):
+    volume = miniplayer_interface.volume_slider.get()
 
-settings_title_separator = ctk.CTkFrame(settmenu,width=650,height=2,fg_color="#666666")
-settings_title_separator.pack(padx=10,pady=(4,2))
+    mixer.music.set_volume(volume)
+    volume_slider.set(volume)
 
-setting_title = ctk.CTkLabel(settmenu,text="Visibility and UI",font=(GLOBAL_FONT,28,"normal"))
-setting_title.pack(anchor="w",pady=(25,9))
+settmenu = ctk.CTkFrame(root,bg_color="#333333", corner_radius=0)
 
-scroll_speed_title = ctk.CTkLabel(settmenu,text=f"Scroll Interpolation: {8}",font=(GLOBAL_FONT,19,"normal"))
+setting_tabview = ctk.CTkTabview(master=settmenu, bg_color="#333333") # i dont actually know how to use this, but the docs were pretty simple, so...
+setting_tabview.pack(fill=ctk.BOTH)
+
+version_label = ctk.CTkLabel(settmenu, text=f"version: {APP_VERSION}R", text_color="#666666", bg_color="#333333")
+version_label.place(x=15,y=10)
+
+setting_tabview.add("UI")  
+setting_tabview.add("Customization") 
+setting_tabview.add("Privacy")
+setting_tabview.add("Data")
+setting_tabview.add("Experimental")
+setting_tabview.set("UI")  
+
+experimental_tab_button = setting_tabview._segmented_button._buttons_dict["Experimental"]
+experimental_tab_button.configure(fg_color="#FF6200") #it only works once... are we fr rn?
+experimental_tab_button.bind("<Leave>", lambda e, :experimental_tab_button.configure(fg_color="#FF6200"))
+
+ui_setting_frame = ctk.CTkScrollableFrame(setting_tabview.tab("UI"), border_width=1, height=350)
+ui_setting_frame.pack(padx=5,pady=5,fill=ctk.BOTH)
+
+customization_setting_frame = ctk.CTkScrollableFrame(setting_tabview.tab("Customization"), border_width=1, height=350)
+customization_setting_frame.pack(padx=5,pady=5,fill=ctk.BOTH)
+
+privacy_setting_frame = ctk.CTkScrollableFrame(setting_tabview.tab("Privacy"), border_width=1, height=350)
+privacy_setting_frame.pack(padx=5,pady=5,fill=ctk.BOTH)
+
+data_setting_frame = ctk.CTkScrollableFrame(setting_tabview.tab("Data"), border_width=1, height=350)
+data_setting_frame.pack(padx=5,pady=5,fill=ctk.BOTH)
+
+experimental_setting_frame = ctk.CTkScrollableFrame(setting_tabview.tab("Experimental"), border_width=1, height=350)
+experimental_setting_frame.pack(padx=5,pady=5,fill=ctk.BOTH)
+
+close_settings_menu_butt = ctk.CTkButton(settmenu,text="❌",fg_color="#191919",hover_color="grey",bg_color="#333333",width=20,command=close_settings_menu)
+restor_default_settings_butt = ctk.CTkButton(settmenu,text="Restore Defaults",fg_color="#191919",hover_color="grey",bg_color="#333333",width=20,command=restore_default_settings)
+
+close_settings_menu_butt.place(relx=0.95,rely=0.023)
+restor_default_settings_butt.place(relx=0.78,rely=0.023)
+
+####### ui
+
+ui_title = ctk.CTkLabel(ui_setting_frame,text="Visibility and UI",font=(GLOBAL_FONT,28,"bold"))
+ui_title.pack(anchor="w",pady=2)
+
+settings_separator = ctk.CTkFrame(ui_setting_frame,width=650,height=2,fg_color="#666666")
+settings_separator.pack(padx=10,pady=(0,15))
+
+scroll_speed_title = ctk.CTkLabel(ui_setting_frame,text=f"Scroll Interpolation: {8}",font=(GLOBAL_FONT,19,"normal"))
 scroll_speed_title.pack(anchor="w")
 
-scroll_speed_slider = ctk.CTkSlider(settmenu,width=600,command=update_scrollspeed_text,from_=0, to=0.20)
+scroll_speed_slider = ctk.CTkSlider(ui_setting_frame,width=600,command=update_scrollspeed_text,from_=0, to=0.20)
 scroll_speed_slider.pack(anchor="w")
 scroll_speed_slider.set(safe_settings_grab("scroll_speed"))
 
-infobar_opacity_title = ctk.CTkLabel(settmenu,text=f"Info Bar Opacity: {0}",font=(GLOBAL_FONT,19,"normal"))
+infobar_opacity_title = ctk.CTkLabel(ui_setting_frame,text=f"Info Bar Opacity: {0}",font=(GLOBAL_FONT,19,"normal"))
 infobar_opacity_title.pack(anchor="w")
 
-infobar_opacity_slider = ctk.CTkSlider(settmenu,width=600,command=update_infobar_opacity,from_=0, to=0.01)
+infobar_opacity_slider = ctk.CTkSlider(ui_setting_frame,width=600,command=update_infobar_opacity,from_=0, to=0.01)
 infobar_opacity_slider.pack(anchor="w")
 infobar_opacity_slider.set(safe_settings_grab("infobar_opacity"))
 
-bg_blur_title = ctk.CTkLabel(settmenu,text=f"BG Blur Amount: {25}",font=(GLOBAL_FONT,19,"normal"))
+bg_blur_title = ctk.CTkLabel(ui_setting_frame,text=f"BG Blur Amount: {25}",font=(GLOBAL_FONT,19,"normal"))
 bg_blur_title.pack(anchor="w")
 
-bg_blur_slider = ctk.CTkSlider(settmenu,width=600,command=update_bluramount_text,from_=0.01, to=0.35)
+bg_blur_slider = ctk.CTkSlider(ui_setting_frame,width=600,command=update_bluramount_text,from_=0.01, to=0.35)
 bg_blur_slider.pack(anchor="w")
 bg_blur_slider.set(safe_settings_grab("blur_amount"))
 
@@ -1942,15 +1996,15 @@ def update_strip_thumbnails_warning(event=None):
         stip_thumbnails_info_text.configure(text="Thumbnails are disabled, fastest loading and lowest memory consumption.")
         stip_thumbnails_info_title.configure(text="Thumbnails Disabled", text_color="#FF413E")
 
-compression_title = ctk.CTkLabel(settmenu,text=f"Compression Method",font=(GLOBAL_FONT,19,"normal"))
+compression_title = ctk.CTkLabel(ui_setting_frame,text=f"Compression Method",font=(GLOBAL_FONT,19,"normal"))
 compression_title.pack(anchor="w")
 
-thumbnail_compression = ctk.CTkOptionMenu(settmenu,fg_color="#191919",values=["Strip Images","Fit Resize", "None"],font=(GLOBAL_FONT,19,"normal"),command=update_strip_thumbnails_warning,width=780,button_color="#515151",button_hover_color="#343434")
+thumbnail_compression = ctk.CTkOptionMenu(ui_setting_frame,fg_color="#191919",values=["Strip Images","Fit Resize", "None"],font=(GLOBAL_FONT,19,"normal"),command=update_strip_thumbnails_warning,width=780,button_color="#515151",button_hover_color="#343434")
 thumbnail_compression.pack(anchor="w",pady=10)
 if safe_settings_grab("image_compression"):
     thumbnail_compression.set(safe_settings_grab("image_compression"))
 
-strip_thumbnails_info_frame = ctk.CTkFrame(settmenu,fg_color="#191919",width=680,height=75) #i am currently stuck listening to theese damn youtube ads while i fix my own music app.
+strip_thumbnails_info_frame = ctk.CTkFrame(ui_setting_frame,fg_color="#191919",width=680,height=75) #i am currently stuck listening to theese damn youtube ads while i fix my own music app.
 strip_thumbnails_info_frame.pack()
 
 stip_thumbnails_info_title = ctk.CTkLabel(strip_thumbnails_info_frame,text="undetermined",font=(GLOBAL_FONT,16,"bold"))
@@ -1961,44 +2015,46 @@ stip_thumbnails_info_text.place(x=10,y=28)
 
 update_strip_thumbnails_warning()
 
-settings_title_separator = ctk.CTkFrame(settmenu,width=650,height=2,fg_color="#666666")
-settings_title_separator.pack(padx=10,pady=(4,2))
+##################################################
+###########customization
+###################################################
 
-setting_title = ctk.CTkLabel(settmenu,text="Customization",font=(GLOBAL_FONT,28,"bold"))
-setting_title.pack(anchor="w",pady=(25,9))
+customization_title = ctk.CTkLabel(customization_setting_frame,text="Customization",font=(GLOBAL_FONT,28,"bold"))
+customization_title.pack(anchor="w",pady=2)
 
-customization_info = ctk.CTkLabel(settmenu,text=f"Customize how labels look and behave. Special characters may depend on the selected font. \nSome changes take effect after restarting.",font=(GLOBAL_FONT,13,"normal"),justify="left")
-customization_info.pack(anchor="w",padx=5)
+settings_separator = ctk.CTkFrame(customization_setting_frame,width=650,height=2,fg_color="#666666")
+settings_separator.pack(padx=10,pady=(0,15))
 
-font_option_title = ctk.CTkLabel(settmenu,text=f"Global Font:",font=(GLOBAL_FONT,19,"bold"))
-font_option_title.pack(anchor="w",pady=(10,2))
+customization_info = ctk.CTkLabel(customization_setting_frame,text=f"Customize how labels look and behave. Special characters may depend on the selected font. \nSome changes take effect after restarting.",font=(GLOBAL_FONT,13,"normal"),justify="left")
+customization_info.pack(anchor="w",padx=2)
+
+font_option_title = ctk.CTkLabel(customization_setting_frame,text=f"Global Font:",font=(GLOBAL_FONT,19,"bold"))
+font_option_title.pack(anchor="w",pady=(10,2), padx=2)
 
 all_fonts = list(tkfont.families())
 all_fonts.sort()
 
-font_option_optionmenu = ctk.CTkOptionMenu(settmenu,fg_color="#191919",values=all_fonts,font=(GLOBAL_FONT,19,"normal"),command=update_font,width=780,button_color="#515151",button_hover_color="#343434")
-font_option_optionmenu.pack(anchor="w",pady=4)
+font_option_optionmenu = ctk.CTkOptionMenu(customization_setting_frame,fg_color="#191919",values=all_fonts,font=(GLOBAL_FONT,19,"normal"),command=update_font,width=780,button_color="#515151",button_hover_color="#343434")
+font_option_optionmenu.pack(anchor="w",pady=4, padx=2)
 font_option_optionmenu.set(safe_settings_grab("font"))
-#lowk useless and didnt work so uh..        deprecated lmao
-#img_load_meathod_title = ctk.CTkLabel(settmenu,text=f"Thumbnail loading method:",font=(GLOBAL_FONT,19,"normal"))
-#img_load_meathod_title.pack(anchor="w")
 
-#img_load_meathod_dropdown = ctk.CTkOptionMenu(settmenu,width=600,command=update_bluramount_text,values=["Utilize image Queue","Wait for images, then update"],fg_color="#4A4D50",button_color="#696969",button_hover_color="#202020")
-#img_load_meathod_dropdown.pack(anchor="w")
+##################################################
+########### privacy - not really,  i dont have a better name..
+###################################################
 
+privacy_title = ctk.CTkLabel(privacy_setting_frame,text="Privacy",font=(GLOBAL_FONT,28,"bold"))
+privacy_title.pack(anchor="w",pady=2)
 
-privacy_title_separator = ctk.CTkFrame(settmenu,width=650,height=2,fg_color="#666666")
-privacy_title_separator.pack(padx=10,pady=(25,7))
-
-privacy_title = ctk.CTkLabel(settmenu,text="Privacy",font=(GLOBAL_FONT,28,"normal"))
-privacy_title.pack(anchor="w",pady=(25,9))
+settings_separator = ctk.CTkFrame(privacy_setting_frame,width=650,height=2,fg_color="#666666")
+settings_separator.pack(padx=10,pady=(0,15))
 
 def notify_disc_restart():
     if safe_settings_grab("use_disc") != use_disc_check.get():
         use_disc_check.configure(text="Use Discord Rich Presence *requires restart to take effect")
     else:
         use_disc_check.configure(text="Use Discord Rich Presence")
-use_disc_check = ctk.CTkCheckBox(settmenu,text=f"Use Discord Rich Presence",font=(GLOBAL_FONT,19,"normal"),command=notify_disc_restart)
+
+use_disc_check = ctk.CTkCheckBox(privacy_setting_frame,text=f"Use Discord Rich Presence",font=(GLOBAL_FONT,19,"normal"),command=notify_disc_restart)
 use_disc_check.pack(anchor="w",pady=2)
 if safe_settings_grab("use_disc"):
     use_disc_check.select()
@@ -2008,22 +2064,22 @@ def use_thumbnails_update():
     saved_settings["load_imgs"] = use_thumbnails_check.get()
     update_strip_thumbnails_warning()
 
-use_thumbnails_check = ctk.CTkCheckBox(settmenu,text=f"Load Thumbnails",font=(GLOBAL_FONT,19,"normal"), command=use_thumbnails_update)
+use_thumbnails_check = ctk.CTkCheckBox(privacy_setting_frame,text=f"Load Thumbnails",font=(GLOBAL_FONT,19,"normal"), command=use_thumbnails_update)
 use_thumbnails_check.pack(anchor="w",pady=2)
 if safe_settings_grab("load_imgs"):
     use_thumbnails_check.select()
 
-show_console_startup = ctk.CTkCheckBox(settmenu,text=f"Open Console on startup",font=(GLOBAL_FONT,19,"normal"))
+show_console_startup = ctk.CTkCheckBox(privacy_setting_frame,text=f"Open Console on startup",font=(GLOBAL_FONT,19,"normal"))
 show_console_startup.pack(anchor="w",pady=2)
 if safe_settings_grab("console_startup"):
     show_console_startup.select()
 
-play_focus_animations_check = ctk.CTkCheckBox(settmenu,text=f"Play Focus Animations",font=(GLOBAL_FONT,19,"normal"))
+play_focus_animations_check = ctk.CTkCheckBox(privacy_setting_frame,text=f"Play Focus Animations",font=(GLOBAL_FONT,19,"normal"))
 play_focus_animations_check.pack(anchor="w",pady=2)
 if safe_settings_grab("focus_animations"):
     play_focus_animations_check.select()
 
-load_subtitles_check = ctk.CTkCheckBox(settmenu,text=f"Load Subtitles",font=(GLOBAL_FONT,19,"normal"))
+load_subtitles_check = ctk.CTkCheckBox(privacy_setting_frame,text=f"Load Subtitles",font=(GLOBAL_FONT,19,"normal"))
 load_subtitles_check.pack(anchor="w")
 if safe_settings_grab("subtitles"):
     load_subtitles_check.select()
@@ -2032,23 +2088,26 @@ update_bluramount_text()
 update_scrollspeed_text()
 update_infobar_opacity()
 
-close_settings_menu_butt = ctk.CTkButton(settmenu,text="❌",fg_color="#2B2B2B",hover_color="grey",bg_color="#2B2B2B",width=20,command=close_settings_menu)
-restor_default_settings_butt = ctk.CTkButton(settmenu,text="Restore Defaults",fg_color="#2B2B2B",hover_color="grey",bg_color="#2B2B2B",width=20,command=restore_default_settings)
 
 #THEMES!!!! - actually- no. im too lazy for that rn.. i mean.. who REALLY needs those anyways?
 #setting_title_separator = ctk.CTkFrame(settmenu,width=650,height=2,fg_color="#666666")
 #setting_title = ctk.CTkLabel(settmenu,text="Themes",font=(GLOBAL_FONT,28,"normal"))
 #setting_title.pack(anchor="w",pady=(25,9))
 
-setting_title_separator = ctk.CTkFrame(settmenu,width=650,height=2,fg_color="#666666")
-setting_title_separator.pack(padx=10,pady=(25,7))
-setting_title = ctk.CTkLabel(settmenu,text="Data Management",font=(GLOBAL_FONT,28,"normal"))
+##################################################
+########### data management
+###################################################
+
+setting_title = ctk.CTkLabel(data_setting_frame,text="Data Management",font=(GLOBAL_FONT,28,"bold"))
 setting_title.pack(anchor="w",pady=2)
 
-yt_location_title = ctk.CTkLabel(settmenu,text="Download Location:")
+settings_separator = ctk.CTkFrame(data_setting_frame,width=650,height=2,fg_color="#666666")
+settings_separator.pack(padx=10,pady=(0,15))
+
+yt_location_title = ctk.CTkLabel(data_setting_frame,text="Download Location:")
 yt_location_title.pack(anchor="w")
 
-yt_location_entry = ctk.CTkEntry(settmenu,border_width=1,width=650)
+yt_location_entry = ctk.CTkEntry(data_setting_frame,border_width=1,width=650)
 yt_location_entry.pack(anchor="w")
 yt_location_entry.insert(ctk.END,f"/{music_path}")
 yt_location_entry.configure(state="disabled")
@@ -2056,22 +2115,24 @@ yt_location_entry.configure(state="disabled")
 yt_output_dir_button = ctk.CTkButton(yt_location_entry,text="📂",width=15,border_width=1,border_color="#565B5E",fg_color="#343638",hover_color="#1a1a1a",bg_color="#565B5E",command=open_appdata_song_dir)
 yt_output_dir_button.place(relx=1,rely=0,x=-26)
 
-export_song_directorys_button = ctk.CTkButton(settmenu,text="Export Data",fg_color="#2B2B2B",hover_color="#212121",border_width=1,command=export_song_directorys)
+export_song_directorys_button = ctk.CTkButton(data_setting_frame,text="Export Data",fg_color="#2B2B2B",hover_color="#212121",border_width=1,command=export_song_directorys)
 export_song_directorys_button.pack(anchor="w",pady=5)
 
-export_song_directorys_button = ctk.CTkButton(settmenu,text="Rebuild Library Index",fg_color="#2B2B2B",hover_color="#212121",border_width=1,command=lambda:build_library_index(create_anyways=True))
+export_song_directorys_button = ctk.CTkButton(data_setting_frame,text="Rebuild Library Index",fg_color="#2B2B2B",hover_color="#212121",border_width=1,command=lambda:build_library_index(create_anyways=True))
 export_song_directorys_button.pack(anchor="w",pady=5)
 
 #import_song_button = ctk.CTkButton(settmenu,text="Import Song",fg_color="#2B2B2B",hover_color="#212121",border_width=1,command=None)
 #import_song_button.pack(anchor="w",pady=5)
 
-close_settings_menu_butt.place(relx=0.95,rely=0.01)
-restor_default_settings_butt.place(relx=0.78,rely=0.01)
+##################################################
+###########  experimental oohhh
+###################################################
 
-experimental_title_separator = ctk.CTkFrame(settmenu,width=650,height=2,fg_color="#FF7403") #about the orangest orange can get
-experimental_title_separator.pack(padx=10,pady=(25,7))
-setting_title = ctk.CTkLabel(settmenu,text="Experimental",font=(GLOBAL_FONT,28,"normal"))
-setting_title.pack(anchor="w",pady=2)
+experimental_title = ctk.CTkLabel(experimental_setting_frame,text="Experimental",font=(GLOBAL_FONT,28,"bold"))
+experimental_title.pack(anchor="w",pady=2)
+
+settings_separator = ctk.CTkFrame(experimental_setting_frame,width=650,height=2,fg_color="#666666")
+settings_separator.pack(padx=10,pady=(0,15))
 
 def openwith_menu_assignment_update():
     if openwith_menu_check.get():
@@ -2079,20 +2140,149 @@ def openwith_menu_assignment_update():
     else:
         changelogs.unregister_open_with(get_exe_path())
 
-openwith_menu_check = ctk.CTkCheckBox(settmenu,text="Assign Placeify to 'Open With' Menu",font=(GLOBAL_FONT,19,"normal"),command=openwith_menu_assignment_update)
+openwith_menu_check = ctk.CTkCheckBox(experimental_setting_frame,text="Assign Placeify to 'Open With' Menu",font=(GLOBAL_FONT,19,"normal"),command=openwith_menu_assignment_update)
 openwith_menu_check.pack(anchor="w",pady=5)
 if safe_settings_grab("openwidth_assigned"):
     openwith_menu_check.select()
 
-shortcut_maker_button = ctk.CTkButton(settmenu,text="Create Desktop Shortcut",fg_color="#2B2B2B",hover_color="#212121",border_width=1,command=lambda:changelogs.make_shortcut(get_exe_path(),placeify_ico,"Placeify"))
+shortcut_maker_button = ctk.CTkButton(experimental_setting_frame,text="Create Desktop Shortcut",fg_color="#2B2B2B",hover_color="#212121",border_width=1,command=lambda:changelogs.make_shortcut(get_exe_path(),placeify_ico,"Placeify"))
 shortcut_maker_button.pack(anchor="w",pady=(5,0))
+
+mini_player_instruct_frame = ctk.CTkFrame(root, corner_radius=0)
+
+mini_player_instruct_title = ctk.CTkLabel(mini_player_instruct_frame,text="Mini Player Setup", font=(GLOBAL_FONT, 36,"bold"))
+mini_player_instruct_title.place(x=5,y=5)
+
+mini_player_instruct_sep = ctk.CTkFrame(mini_player_instruct_frame,width=650,height=2,fg_color="#666666")
+mini_player_instruct_sep.place(y=50,relwidth=0.95,relx=0.02)
+
+mini_player_instruct_details = ctk.CTkLabel(mini_player_instruct_frame,text="A tiny window should appear. \nDrag it to your taskbar, or whereevery you want it to be!\n\nOnce you are finished, select 'Save'\nYou can disable it at any time, or set it to appear on startup in settings.", font=(GLOBAL_FONT, 14,"normal"), justify="left")
+mini_player_instruct_details.place(x=5,y=65)
+
+def save_miniplayer_geometry():
+    global mini_player_geometry
+    mini_player_geometry = mini_player.winfo_geometry()
+
+    mini_player.attributes("-alpha",1)
+    mini_player_dragframe.place_forget()
+    mini_player_instruct_frame.place_forget()
+
+def reset_miniplayer_geometry():
+    mini_player.geometry(default_settings["miniplayer_geometry"])
+
+reset_mini_player_geometry_button = ctk.CTkButton(mini_player_instruct_frame,text="Reset",border_width=1,fg_color="#2B2B2B",hover_color="#1C1B1B", command=reset_miniplayer_geometry)
+reset_mini_player_geometry_button.place(relx=0.56,rely=0.85)
+
+save_mini_player_geometry_button = ctk.CTkButton(mini_player_instruct_frame,text="Save",border_width=1,fg_color="#2B2B2B",hover_color="#1C1B1B", command=save_miniplayer_geometry)
+save_mini_player_geometry_button.place(relx=0.77,rely=0.85)
+
+
+mini_player_geometry = safe_settings_grab("miniplayer_geometry")
+
+mini_player = ctk.CTkToplevel(root,fg_color="#050202")
+mini_player.attributes("-transparentcolor","#050202")
+mini_player.attributes("-topmost",True)
+mini_player.overrideredirect(True)
+mini_player.geometry(mini_player_geometry)
+mini_player.title("Placeify Miniplayer") #you theroretically cant see this but like- if you somehow do, number one: TELL ME. how, atleast. and number two: it'll look nice
+
+miniplayer_interface = MiniPlayerInterface(mini_player, restart_song_image, random_song_butt_image,GLOBAL_FONT) #quick stuff for handeling the whole miniplayer with a single obj!!
+
+miniplayer_interface.pause_button.configure(command=manage_pause)
+miniplayer_interface.random_button.configure(command=random_song)
+miniplayer_interface.restart_button.configure(command=restart_current_song)
+miniplayer_interface.timeline_slider.configure(command=seek_pos_miniplayer)
+
+miniplayer_interface.volume_slider.configure(command=set_volume_from_miniplyer)
+
+mini_player.bind("<space>", lambda e:manage_pause())
+
+#dragging:
+mini_player_dragframe = ctk.CTkFrame(mini_player,corner_radius=10, fg_color="#1C1C1C",border_width=1, border_color="#F57504", bg_color="#050202") #do i keep the border
+
+mini_player_drag_miniplayer_preview = ctk.CTkFrame(mini_player_dragframe, border_width=1,border_color="#F57504", height=40, background_corner_colors=("#F57504","#F57504","#050202","#050202"))
+mini_player_drag_miniplayer_preview.place(relwidth=1,y=460)
+
+mini_player_drag_instruct = ctk.CTkLabel(mini_player_dragframe,text="Drag Me!!", font=(GLOBAL_FONT,19,"bold"))
+mini_player_drag_instruct.pack(pady=20)
+
+def mini_player_setup():
+    manage_pause(True)    #we dont need to set in_menu since we're already in settings
+
+    mini_player_instruct_frame.place(relwidth=1,relheight=1) #the one in settings
+    mini_player_instruct_frame.lift()
+    
+    mini_player_dragframe.place(relwidth=1,relheight=1) #drag overlay
+    mini_player_dragframe.lift()
+
+    show_miniplayer_check.select()
+    mini_player.deiconify() #show
+
+    mini_player.attributes("-alpha",0.8)
+
+def toggle_miniplayer():
+    toggle = show_miniplayer_check.get()
+    if toggle:
+        mini_player.deiconify()
+        mini_player.geometry(mini_player_geometry)
+
+        if CURRENT_TRACKDATA: #loading subtitles
+            path = os.path.join(music_path, CURRENT_TRACKDATA[2]+".vtt")
+            if os.path.exists(path):
+                miniplayer_interface.subtitle_renderer.import_captions(path)
+                miniplayer_interface.subtitle_info.pack_forget()
+            else:
+                miniplayer_interface.subtitle_info.pack(fill=ctk.BOTH)
+    else:
+        mini_player.withdraw()
+
+miniplayer_startup_check = ctk.CTkCheckBox(experimental_setting_frame,text="Open Mini player on startup",font=(GLOBAL_FONT,19,"normal"),command=openwith_menu_assignment_update)
+miniplayer_startup_check.pack(anchor="w",pady=5)
+show_miniplayer_check = ctk.CTkCheckBox(experimental_setting_frame,text="Show Mini-player",font=(GLOBAL_FONT,19,"normal"),command=toggle_miniplayer)
+show_miniplayer_check.pack(anchor="w",pady=5)
+
+configure_mini_player = ctk.CTkButton(experimental_setting_frame,text="Configure Mini Player",fg_color="#2B2B2B",hover_color="#212121",border_width=1,command=mini_player_setup)
+configure_mini_player.pack(anchor="w",pady=(5,0))
+
+if safe_settings_grab("miniplayer_startup"):
+    miniplayer_startup_check.select()
+    show_miniplayer_check.select()
+else:
+    mini_player.withdraw()
+
+mini_player_drag_data = {"x": 0, "y": 0}
+
+def start_mini_player_drag(event):
+    mini_player_drag_data["x"] = event.x_root
+    mini_player_drag_data["y"] = event.y_root
+
+def drag_mini_player(event):
+    dx = event.x_root - mini_player_drag_data["x"]
+    dy = event.y_root - mini_player_drag_data["y"]
+
+    x = mini_player.winfo_x() + dx
+    y = mini_player.winfo_y() + dy
+
+    mini_player.geometry(f"+{x}+{y}")
+
+    mini_player_drag_data["x"] = event.x_root
+    mini_player_drag_data["y"] = event.y_root
+
+dragable_widgets = [mini_player_dragframe,mini_player_drag_instruct,mini_player_drag_miniplayer_preview]
+
+for widget in dragable_widgets:
+    widget.bind("<Enter>", lambda e:mini_player.configure(cursor="hand2"))
+    widget.bind("<Leave>", lambda e:mini_player.configure(cursor="arrow"))
+
+    widget.bind("<Button-1>", start_mini_player_drag)
+    widget.bind("<B1-Motion>", drag_mini_player)
 
 
 
 ###---------------------------------------------------------------------------------
 #LIBRARY SIDE MENU------------------------------------------------------------------
-library_menu_frame = ctk.CTkFrame(root,fg_color="black",corner_radius=0,width=250)
 
+library_menu_frame = ctk.CTkFrame(root,fg_color="black",corner_radius=0,width=250)
 
 library_menu_title = ctk.CTkLabel(library_menu_frame,text="Library",font=(GLOBAL_FONT,15,"bold"))
 library_menu_title.place(x=5,y=4)
@@ -2114,8 +2304,6 @@ def search_library_menu(event):
     else:
         for song_data in library_songs:
             song_data[0].pack(fill="x", pady=5)
-
-
 
 library_menu_seartch = ctk.CTkEntry(library_menu_frame,width=237)
 library_menu_seartch.place(x=5,y=30)
@@ -2165,6 +2353,7 @@ def add_bookmark():
 
     root.after(0,lambda: animate_close_menu(bookmark_menu,0,1,True)) #this function is only acsessed though the add button.     or atleast i hope, i dunno ill probs forget aboutit then itll turn into an issue later
     reload_bookmarks()
+    reload_bookmarks_miniplayer()
 
 ###---------------------------------------------------------------------------------
 ###🔖BOOKMAKRS --------------------------------------------------------
@@ -2213,9 +2402,6 @@ def add_music_menu():
 
     reset_menu_layers()
     animate_open_menu(musicmenu,-1,0.1,True)
-
-def set_volume_slider(event=None):
-    mixer.music.set_volume(volume_slider.get())
 
 volume_frame = ctk.CTkFrame(root,corner_radius=6,border_width=2,fg_color="#2B2B2B",background_corner_colors=("#474747","#000000","#474747","#474747"))
 volume_frame.place(relx=-0.003,rely=0.571,relwidth=0.04,relheight=0.3)
@@ -2287,30 +2473,33 @@ def resolve_creator_str(creator):
     else:
         return ", ".join(creator)
 
+
 def thread_download_yt(safe_url):
     import_youtube_button.configure(text="Downloading...",state="disabled")
     try:
-        info, final_path = download_youtube(safe_url)
+        info = download_youtube(safe_url)
         entries = info.get("entries") #will return None if playlist, info.get() will work for regular songs.
 
         if entries: #if there are mutiple songs
             for entry in entries:
-                songname = entry.get("title")
+                songname = sanitize_filename(entry.get("title"))+".mp3"
                 uploader = resolve_creator_str(entry.get("uploader"))
-                songfile = songname+".mp3"
 
-                lw_add_song(songfile,yt_add_to_cdir.get(), uploader)
+                lw_add_song(songname, yt_add_to_cdir.get(), uploader)
+
         else: #single song
-            songname = info.get("title")
+            songname = sanitize_filename(info.get("title"))+".mp3"
             uploader = resolve_creator_str(info.get("uploader"))
-            songfile = songname+".mp3"
 
-            lw_add_song(songfile,yt_add_to_cdir.get(), uploader)
+            lw_add_song(songname,yt_add_to_cdir.get(), uploader)
 
-        import_status.configure(text="Video Imported Successfully!",text_color="green")
+        import_status.configure(text="Imported Successfully!",text_color="green")
 
     except yt_dlp.utils.DownloadError as e:
-        import_status.configure(text=f"Invalid URL - DownloadError",text_color="red")
+        import_status.configure(text=f"Could not download. - DownloadError",text_color="red")
+    #except Exception as e:
+        #import_status.configure(text=f"Unexpected Error - try again with console.",text_color="red")
+        #print(f"--------------\nunexpected error while downloading or importing song: \n{e}\n------------")
     finally:
         import_youtube_button.configure(text="Import",state="normal")
 
@@ -2654,6 +2843,10 @@ timestamp_hover_frame = ctk.CTkFrame(root,border_width=15,fg_color="black",borde
 timestamp_hover_name = ctk.CTkLabel(timestamp_hover_frame,text="",fg_color="transparent")
 timestamp_hover_name.pack()
 
+miniplayer_timestamp_frame = ctk.CTkFrame(mini_player,border_width=15,fg_color="black",border_color="white")  #no clue why you cant see it but worth a shot i guess
+miniplayer_timestamp_name = ctk.CTkLabel(miniplayer_timestamp_frame,text="",fg_color="transparent")
+miniplayer_timestamp_name.pack()
+
 def timestamp_hover(event,index,location_y=350):
     timestamp_widget = bookmark_frames[index]
     location_x = timestamp_widget.winfo_x()
@@ -2665,6 +2858,18 @@ def timestamp_hover(event,index,location_y=350):
 
 def hover_timestamp_leave(event):
     timestamp_hover_frame.place_forget()
+
+def hover_timestamp_miniplayer(event,index,location_y=5):
+    timestamp_widget = bookmark_frames[index]
+    location_x = timestamp_widget.winfo_x()
+
+    miniplayer_timestamp_name.configure(text=f"  {bookmarks[find_bookmark_index_from_name(CURRENT_TRACKDATA[2])]['names'][index]}  ") #sonion... what the fu
+    
+    miniplayer_timestamp_frame.place(x=location_x,y=location_y) #yeah y pos kinda broke but it dosnt really matter
+    miniplayer_timestamp_frame.lift()
+
+def leave_timestamp_miniplayer(event):
+    miniplayer_timestamp_frame.place_forget()
 
 def reload_bookmarks():
     #4. bookmarks (oohhhhh scarryyyyy)
@@ -2684,6 +2889,25 @@ def reload_bookmarks():
             indicator.bind("<Enter>",lambda event,index=i:timestamp_hover(event,index))
             indicator.bind("<Leave>",hover_timestamp_leave)
             bookmark_frames.append(indicator) # so they can be removed later
+
+miniplayer_bookmark_frames = []
+def reload_bookmarks_miniplayer():
+    for bookmark in miniplayer_bookmark_frames:
+        bookmark.destroy()
+    miniplayer_bookmark_frames.clear()  #.clear() is a mutation, no need for global declaration
+
+
+    bookmark_data = find_bookmarks_from_songname(CURRENT_TRACKDATA[2])
+    if bookmark_data: #if any data exists for this song
+        timestamps = bookmark_data["timestamps"]
+
+        for i in range(len(timestamps)):
+            indicator = ctk.CTkButton(miniplayer_interface.timeline_slider,width=6,height=15,fg_color="white",corner_radius=5,text="",command=lambda index=i:seek_to_bookmark(index),bg_color="#2B2B2B")
+            indicator.place(relx=timestamps[i]) # timestamp is recorded in the slider (0-1) on the manager, and so is relx (0-1), so this becomes really easy
+
+            indicator.bind("<Enter>",lambda event,index=i:hover_timestamp_miniplayer(event,index))
+            indicator.bind("<Leave>",leave_timestamp_miniplayer)
+            miniplayer_bookmark_frames.append(indicator) # so they can be removed later
 
 def start_subtitles(songname):
     path = os.path.join(music_path, songname+".vtt")
@@ -2731,9 +2955,11 @@ def select_song(customindex=FOCUS_INDEX, songdir=None, replay_prevention=False):
 
             seek_offset = 0
             timeline_slider.set(0)
+            miniplayer_interface.timeline_slider.set(0)
             manage_pause(customstate=False) # starts playback from seek_offset (0) and sets play_start_time
 
             reload_bookmarks() # conveient lil guy, aint he?
+            reload_bookmarks_miniplayer() #and his friend :D .. or enemy... i dunno
             #title update-----------------------------------------------
             current_song_name = sanatize_UI_songname(song_name)
             song_title_text.configure(text=current_song_name)
@@ -2754,9 +2980,10 @@ def select_song(customindex=FOCUS_INDEX, songdir=None, replay_prevention=False):
 
             short_gdirname = f"{all_gdirnames[gdirlen-1]}"
 
-            details = truncate_string(f"{short_gdirname} / {current_song_name} ({uploader})")
+            rp_creator = truncate_string(uploader,25)
+            rp_name = truncate_string(current_song_name,25)
 
-            threading.Thread(target=update_presence,args=(details,"vibing to:")).start()
+            threading.Thread(target=update_presence,args=(rp_creator,rp_name)).start()
             root.update_idletasks()
             #BG image-----------------------------------------------
             if image:
@@ -2767,13 +2994,13 @@ def select_song(customindex=FOCUS_INDEX, songdir=None, replay_prevention=False):
                 new_width = int(width * scale)
                 new_height = int(height * scale)
 
-                image = image.resize((new_width//round(bg_blur_slider.get()*100), new_height//round(bg_blur_slider.get()*100)), Image.Resampling.LANCZOS)
+                bg_image = image.resize((new_width//round(bg_blur_slider.get()*100), new_height//round(bg_blur_slider.get()*100)), Image.Resampling.LANCZOS)
 
-                image = image.resize((new_width, new_height), Image.Resampling.LANCZOS)
+                bg_image = bg_image.resize((new_width, new_height), Image.Resampling.LANCZOS)
                 if captions_status:
-                    image = blur_sideimage(image)
+                    bg_image = blur_sideimage(bg_image)
 
-                bgimage = ctk.CTkImage(image, size=(new_width, new_height))
+                bgimage = ctk.CTkImage(bg_image, size=(new_width, new_height))
                 bglabel.configure(image=bgimage,text="")
             else:
                 bgimage = ctk.CTkImage(Image.new("RGB",(root_w,root_h),"#000000"), size=(root_w, root_h))
@@ -2785,8 +3012,19 @@ def select_song(customindex=FOCUS_INDEX, songdir=None, replay_prevention=False):
 
             recent_songs.insert(0,song_name)
             #removed song lenght limit because if you play enough songs in one album, it just forgets about it. however, the recents list can only go up to how many songs you have, and no more
+            
+            miniplayer_interface.subtitle_renderer.remove_captions() #both, unconditionally
+            miniplayer_interface.update_song(current_song_name, uploader, round_image(crop_square_image(image,30),8))
+            if show_miniplayer_check.get():
+                path = os.path.join(music_path, song_name+".vtt")
+                if os.path.exists(path):
+                    miniplayer_interface.subtitle_renderer.import_captions(path)
+                    miniplayer_interface.subtitle_info.pack_forget()
+                else:
+                    miniplayer_interface.subtitle_info.pack(fill=ctk.BOTH)
+            
+            
         
-
         else:
             bgimage = ctk.CTkImage(Image.new("RGB",(root_w,root_h),"#000000"), size=(root_w, root_h))
             bglabel.configure(image=bgimage,text="Huh...\nIt looks like the song you are trying to \nplay has a mis-matched filename with the library...\n\nPlease dont change filenames in the file exporer,\n and leave data handeling to the app. \n\nFor now, you can clean up unknown \nsongs in the settings menu.")
@@ -2824,6 +3062,8 @@ def reload_recents_directory_ui(): #VERY DIFFERENT- USED ONLY FOR RECENT
     create_recents_songframes()   #create new UI - but for the home menu lol
 
 def reload_current_directory_ui(): #very convient :D  normally global_music_dir is just changed globally externally so we can do whatever we want before hand and it adaps.. like... mahoraga..... yeh... im calling it that now
+    global PLAYING_INDEX
+    PLAYING_INDEX = None
     songframe_option_button.place_forget()
     
     clear_songframes()    #destroy UI
@@ -2861,7 +3101,7 @@ def bind_songframe_button_thing(selection_index):
                 FOCUS_INDEX = 0
                 
                 reload_current_directory_ui()
-            elif song_type:
+            elif song_type == "song":
                 FOCUS_INDEX = selection_index
                 PLAYING_INDEX = selection_index
 
@@ -2875,7 +3115,9 @@ def remove_song_from_cdir():
     try:
         target_song = list(all_songs[songframe_option_index])
         songname = target_song[2]
-        if valid_audio_name(target_song[2]) == "dir": #remove full directory
+
+        audio_status = valid_audio_name(target_song[2])
+        if audio_status == "dir": #remove full directory
                 target_directory = os.path.join(GLOBAL_MUSIC_DIR,songname)
 
                 song_directorys.pop(target_directory) #remove folder
@@ -2885,7 +3127,7 @@ def remove_song_from_cdir():
                 for cdir in all_directorys:
                     if target_directory in cdir and target_directory != cdir: #if this cdir is a child of the target folder
                         song_directorys.pop(cdir) #remove the child folder
-        else:
+        elif audio_status == "song":
             song_index = song_directorys[GLOBAL_MUSIC_DIR].index(songname) #2: name
             song_directorys[GLOBAL_MUSIC_DIR].pop(song_index)
 
@@ -2902,15 +3144,13 @@ def remove_song_from_cdir():
     songframe_option_button.place_forget()
     rebind_all_songframes()
 
-
-
 def rename_song_from_entry(): #nope it wasent apparently good enough.. NOW IT IS THOUGH
     global song_directorys, all_library_songs, bookmarks, library_data
     original_name = all_songs[songframe_option_index][2]
 
     original_status = valid_audio_name(original_name)
-    if original_status != "dir" and original_status:
-        newname = new_name_entry.get()+original_status
+    if original_status == "song":
+        newname = new_name_entry.get()+os.path.splitext(original_name)[1]
     elif original_status == "dir":
         newname = new_name_entry.get()
     
@@ -2919,16 +3159,17 @@ def rename_song_from_entry(): #nope it wasent apparently good enough.. NOW IT IS
     rename_status.configure(text="")
 
     print(f"ORIGINAL NAME: {original_name}")
+    print(f"NEW NAME: {newname}")
 
     should_restart_song = False
     if CURRENT_TRACKDATA: #if a song is loaded
-        if CURRENT_TRACKDATA[2] == original_name: #is OUR song is loaded
+        if CURRENT_TRACKDATA[2] == original_name: #if OUR song is loaded
             manage_pause(customstate=True)
             mixer.music.unload()
             should_restart_song = True
 
 
-    if original_status and original_status != "dir":
+    if original_status == "song":
         if os.path.exists(os.path.join(music_path,original_name)): #check for OLD file
             if newname.strip() == "":
                 rename_status.configure(text="Cannot have empty name!")
@@ -3163,17 +3404,29 @@ def start_download_subtitle_menu():
     query = sub.format_search_query(selected_song_base_title, author)
     threading.Thread(target=download_subitles_thread,args=(query,selected_song_title)).start()
 
+def get_creator_by_songname(name:str) -> str|None: #wooaaahhhohoh where did that come from? i dunno but it looks cool as hell
+    for data in library_data:
+        if data["name"] == name:
+            return data["uploader"]
 
-song_options_frame = ctk.CTkFrame(root,fg_color="#000000",corner_radius=8,width=100,height=120, bg_color="#171717")
-song_options_frame.propagate(False)
-pywinstyles.set_opacity(song_options_frame,color="#171717")
+def go_to_creator_song_option():
+    song_name = all_songs[songframe_option_index][2]
+    creator_name = get_creator_by_songname(song_name)
+
+    if creator_name:
+        co_menu(custom_creator=creator_name)
+    
+song_options_frame = ctk.CTkFrame(root,fg_color="#000000",corner_radius=8,width=100,height=150, bg_color="#171717")
 
 song_options_rename = ctk.CTkButton(song_options_frame,text="✏️ Rename",width=90,fg_color="#000000",hover_color="#151515",command=open_rename_menu)
-song_options_rename.pack(padx=5,pady=(10,5))
 song_options_remove = ctk.CTkButton(song_options_frame,text="❌ Remove",width=90,fg_color="#000000",hover_color="#151515",command=remove_song_from_cdir)
+song_options_go_to_artist = ctk.CTkButton(song_options_frame,text="🎵 Go to Artist",width=90,fg_color="#000000",hover_color="#151515",command=go_to_creator_song_option)
+song_options_subtitle_download = ctk.CTkButton(song_options_frame,text="Download\nSubtitles", image=download_sub_image, width=90,fg_color="#000000",hover_color="#151515",command=start_download_subtitle_menu)
+
+song_options_rename.pack(padx=5,pady=(10,5)) #theese 2 will always be there
 song_options_remove.pack(padx=5,pady=(0,5))
-song_options_subtitle_download = ctk.CTkButton(song_options_frame,image=download_sub_image,text="Download\nSubtitles",width=90,fg_color="#000000",hover_color="#151515",command=start_download_subtitle_menu)
-song_options_subtitle_download.pack(padx=5,pady=(0,10))
+
+pywinstyles.set_opacity(song_options_frame,color="#171717")
 
 def check_leave(event):
     widget = event.widget
@@ -3197,6 +3450,15 @@ def song_options_menu_summon():
     song_options_frame.place(x=target_x,y=target_y)
     song_options_frame.lift()
 
+    selected_song = all_songs[songframe_option_index]
+
+    song_options_go_to_artist.pack_forget()
+    song_options_subtitle_download.pack_forget()
+
+    if selected_song[1]: #virtual files dont have paths...  i guess.
+        song_options_go_to_artist.pack(padx=5,pady=(0,5))
+        song_options_subtitle_download.pack(padx=5,pady=(0,10))
+
 songframe_option_index = None #the assigned index
 songframe_option_button = ctk.CTkButton(root,text="",image=more_options_image,fg_color="#000000",width=30,hover_color="#0c0c0c",command=song_options_menu_summon, corner_radius=8,background_corner_colors=("#171717","#000000","#000000","#171717"))
 pywinstyles.set_opacity(songframe_option_button,color="#171717")
@@ -3205,7 +3467,6 @@ def reset_menu_layers():
     current_subtitle.lift()
     homeframe.lift()
     song_title_frame.lift()
-    library_menu_button.lift()
     directory_view_frame.lift()
     songframe_option_button.lift()
     co_backframe.lift()
@@ -3218,21 +3479,22 @@ def reset_menu_layers():
     close.lift()
     
     musicmenu.lift()
+
+    if library_open:
+        library_menu_button.lift()
     library_menu_frame.lift()
+
     external_import_menu.lift()
     rename_frame.lift()
     delete_frame.lift()
     settmenu.lift()
     subtitles.import_frame.lift()
     
-
 reset_menu_layers()
 
 def enter_songframe(event=None, index=None): #assign the option menu to a index, will be updated with update songframes
     global songframe_option_index
     songframe_option_index = index
-
-    reset_menu_layers()
 
     song_options_frame.place_forget()
 
@@ -3265,7 +3527,6 @@ def create_recents_songframes(spaceing=10):
         
         recent_frames.append(songlabel) 
         
-
         #UI BUTTON ANIMATIONS
         songlabel.bind("<Button-1>", lambda event, idx=i: bind_songframe_button_thing(idx))
 
@@ -3308,10 +3569,8 @@ def create_songframes():
 
         back_image_label.bind("<Button-1>", lambda event, idx="back": bind_songframe_button_thing(idx))
         back_title_label.bind("<Button-1>", lambda event, idx="back": bind_songframe_button_thing(idx))
-        back_image_label.bind("<Enter>", bind_select_cursor)
-        back_title_label.bind("<Enter>", bind_select_cursor)
-        back_image_label.bind("<Leave>", bind_leave_cursor)
-        back_title_label.bind("<Leave>", bind_leave_cursor)
+        apply_hover_effects(back_image_label)
+        apply_hover_effects(back_image_label)
 
     reset_menu_layers()
 
@@ -3379,7 +3638,6 @@ def apply_theme(fg_color, border_color, border_width, hover_accent,slider_button
     for frame in frames:
         frame.configure(fg_color=fg_color,bg_color=border_color,border_color=border_color,border_width=border_width+1)
 
-    
     buttons = [seek_next_song_butt,settings_button,pause_butt,add_bookmark_button,import_youtube_button,restart_song_button,seek_next_song_butt,seek_previous_song_butt,bookmark_manager_button,random_song_butt,add_music_butt]
     for button in buttons:
         button.configure(fg_color=fg_color,hover_color=hover_accent)    
@@ -3457,6 +3715,7 @@ def calulate_seconds_strtime(seconds):
 
 focus_step = "focused"
 playback_counted = False
+
 def interpolate_render_index(): # change the focus index as much as you want, BECAUSE I USED TO USE SCRATCH!!! AH HA HA HA HA
     global FOCUS_INDEX
     global RENDER_INDEX
@@ -3469,8 +3728,14 @@ def interpolate_render_index(): # change the focus index as much as you want, BE
 
         #if current_music_lenght >= current_s*1000:
         slider_value = current_s / (current_music_lenght / 1000)
-        timelime_label.configure(text=f"{calulate_seconds_strtime(current_s)} / {calulate_seconds_strtime(current_music_lenght//1000)}")
+
+        strtime = f"{calulate_seconds_strtime(current_s)} / {calulate_seconds_strtime(current_music_lenght//1000)}"
+
+        timelime_label.configure(text=strtime)
         timeline_slider.set(slider_value)
+
+        miniplayer_interface.timeline_details.configure(text=strtime)
+        miniplayer_interface.timeline_slider.set(slider_value)
         
 
         current_lenght = (current_music_lenght//1000)+1
@@ -3509,7 +3774,9 @@ def interpolate_render_index(): # change the focus index as much as you want, BE
     
     if root.state() == "normal" and root.focus_get() != None:
         distance = FOCUS_INDEX - RENDER_INDEX - 4
+
         RENDER_INDEX += (distance / max(1,scroll_speed_slider.get()*100))
+
         root.after(0,update_songframes)
         if focus_step == "unfocused":
             focus_step = "focused"
@@ -3522,10 +3789,13 @@ def interpolate_render_index(): # change the focus index as much as you want, BE
             focus_step = "unfocused"
             focus_animation(focused=False)
 
+    if show_miniplayer_check.get():
+        mini_player.lift()
+
     root.after(16,interpolate_render_index)
 
 def find_current_subtitle_index():
-    current_s = get_current_track_pos()
+    current_s = get_current_track_pos()*1000
     for i in range(len(current_subtitle.lyrics)):
         data = current_subtitle.lyrics[i]
         if data["start"] >= current_s:
@@ -3533,14 +3803,32 @@ def find_current_subtitle_index():
     return len(current_subtitle.lyrics)
 
 def subtitle_loop():
-    if current_subtitle.lyrics != []:
-        current_subtitle.FOCUS_INDEX = find_current_subtitle_index()
+    subtitles_avalable = current_subtitle.lyrics != []
+    
+    if subtitles_avalable:
+        current_index = find_current_subtitle_index()
+        current_subtitle.FOCUS_INDEX = current_index
+        miniplayer_interface.subtitle_renderer.FOCUS_INDEX = current_index
 
+        #if focus_step == "focused": #later ill make it not update if it's minimized - cuz if ur not slectin it it wont go off..
         current_subtitle.step_interpolation()
         current_subtitle.update_widgets()
-        root.after(30,subtitle_loop)
+
+        if miniplayer_interface.is_expanded:
+            miniplayer_interface.subtitle_renderer.step_interpolation()
+            miniplayer_interface.subtitle_renderer.update_widgets()
+        
+        
+    if not subtitles_avalable:
+        delay = 500
+    elif focus_step == "focused":
+        delay = 32
+    elif miniplayer_interface.is_expanded:
+        delay = 32
     else:
-        root.after(500,subtitle_loop)
+        delay = 50
+
+    root.after(delay, subtitle_loop)
 
 def hide_console():
     ctypes.windll.kernel32.FreeConsole()
@@ -3585,7 +3873,7 @@ def keyrelease(event):
 
 def safe_save_appdata(path, value):
     try:
-        with open(path, "w") as f:
+        with open(file=path, mode="w", encoding="utf-8") as f:
             f.write(value)
         print(f"✅successfully saved {path}")
     except Exception as e:
@@ -3612,11 +3900,11 @@ if is_new_user:
     startingtext = ctk.CTkLabel(root,text="Welcome to Placeify! To get started, click  on the '+' button!") #eh ill do this later
     #startingtext.place(relx=0.1,rely=0.5)
 
-    changelogs.show_startscreen(root,ctk.CTkImage(Image.open(resource_path("assets/placeify.png")),size=(60,60)),kickstart_song_systems,placeify_ico,get_exe_path())
+    changelogs.show_startscreen(root,ctk.CTkImage(Image.open(resource_path("assets/placeify.png")),size=(60,60)),kickstart_song_systems,APP_VERSION,get_exe_path())
 else:
     kickstart_song_systems()
 
-pywinstyles.apply_style(root , "optimised")
+pywinstyles.apply_style(root, "optimised")
 pywinstyles.change_title_color(root,"#FF8000")
 pywinstyles.change_border_color(root, color="#000000")
 
