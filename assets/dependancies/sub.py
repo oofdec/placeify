@@ -20,8 +20,13 @@ HEADERS = {
 }
 
 class SubTitleRenderer:
-    def __init__(self, root):
+    def __init__(self, root, font, subtitle_x_offset=0.05, wraplength=350, justify="center"):
         self.root = root
+        self.font = font
+
+        self.subtitle_x_offset = subtitle_x_offset
+        self.wraplength = wraplength
+        self.justify = justify
 
         self.lyrics = []
 
@@ -40,7 +45,7 @@ class SubTitleRenderer:
             y = 0.5 + ((i+1) - self.INTERPOLATE_INDEX) * spacing
 
             if y < 1 and 0 < y:
-                relative_x = ((-abs((y)-0.5))/5)+0.05
+                relative_x = ((-abs((y)-0.5))/5)+self.subtitle_x_offset
 
                 data["widget"].place(
                     relx=relative_x,
@@ -69,13 +74,21 @@ class SubTitleRenderer:
         self.remove_captions()
 
         for cue in subtitles:
-            lyric_widget = ctk.CTkLabel(self.root,text=cue.text, font=("",24,"bold"),anchor="w",wraplength=350)
-            starttime = cue.start_in_seconds
+            lyric_text = cue.text
+
+            lyric_text = (
+                lyric_text
+                .replace("\u200b", "")  # zero width space
+                .replace("\ufeff", "")  # byte order mark
+                .replace("&nbsp;", " ")
+            )
+
+            lyric_widget = ctk.CTkLabel(self.root,text=lyric_text, font=(self.font,24,"bold"),anchor="w",wraplength=self.wraplength, justify=self.justify)
+            starttime = cue.start_in_milliseconds
 
             self.lyrics.append({
                 "start":starttime,
                 #"end":endtime,
-                "text":cue.text,
                 "widget":lyric_widget
                 })
         return True
