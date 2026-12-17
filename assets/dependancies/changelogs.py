@@ -5,8 +5,6 @@ import win32com.client
 
 from pathlib import Path
 
-
-CHANGELOG_CODE = "V14R"
 APP_NAME = "Placeify"
 AUDIO_EXTS = (".mp3", ".wav", ".ogg")
 
@@ -104,7 +102,7 @@ def register_open_with(exe, name=APP_NAME):
     )
 
 
-def show_startscreen(root: ctk.CTk, icon, callback, ico_path, exe_path):  # for new users
+def show_startscreen(root: ctk.CTk, icon, callback, APP_VERSION, exe_path):  # for new users
     def set_up():
         want_shortcut = bool(create_shortcut_check.get())
         want_openwith = bool(openwmenu.get())
@@ -126,7 +124,7 @@ def show_startscreen(root: ctk.CTk, icon, callback, ico_path, exe_path):  # for 
     placeify_label = ctk.CTkLabel(changelog, text="Placeify", font=("Segoe UI", 24, "bold"))
     placeify_label.place(x=80, y=10)
 
-    changelog_info = ctk.CTkLabel(changelog, text=f"{CHANGELOG_CODE} (Stable release)", font=("Segoe UI", 16, "normal"))
+    changelog_info = ctk.CTkLabel(changelog, text=f"{APP_VERSION}r (Stable release)", font=("Segoe UI", 16, "normal"))
     changelog_info.place(x=80, y=40)
 
     # everything below is now parented to `changelog`, not `root`
@@ -168,7 +166,7 @@ def v12_transfer_screen(root: ctk.CTk, icon):
     placeify_label = ctk.CTkLabel(transfer_frame, text="Placeify", font=("Segoe UI", 24, "bold"))
     placeify_label.place(x=80, y=10)
 
-    changelog_info = ctk.CTkLabel(transfer_frame, text=f"{CHANGELOG_CODE} (Stable release) - Data Transfer", font=("Segoe UI", 16, "normal"))
+    changelog_info = ctk.CTkLabel(transfer_frame, text=f"12r (Stable release) - Data Transfer", font=("Segoe UI", 16, "normal"))
     changelog_info.place(x=80, y=40)
 
     # everything below is now parented to `changelog`, not `root`
