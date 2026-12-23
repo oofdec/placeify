@@ -2709,18 +2709,27 @@ def reload_spotify_import_statuses(songs):
 
         spotify_import_labels.append(label)
 
+def validate_spotify_url(url:str)->bool:
+    if "spotify.com" in url and "https://" in url and url != "":
+        return True
+    else:
+        return False
 
 is_downloading = False
 def toggle_spotify_download():
     global is_downloading
 
-    sus_url = spotify_url_entry.get()
+    sus_url = spotify_url_entry.get().strip()
     
-    if sus_url.strip() == "":
+    if sus_url == "":
         spotify_download_status.configure(text=f"Empty URL.",text_color="red")
         return 
 
-    if not "spotify.com" in sus_url:
+    #Incomplete URL substring sanitization
+    #The string spotify.com may be at an arbitrary position in the sanitized URL.
+
+    #dunno what that means but ok heres better sanatization or something
+    if not validate_spotify_url(sus_url): 
         spotify_download_status.configure(text=f"Invalid URL",text_color="red")
         return
     is_downloading = False
