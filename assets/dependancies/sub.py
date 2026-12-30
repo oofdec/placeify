@@ -83,6 +83,8 @@ class SubTitleRenderer:
                 .replace("&nbsp;", " ")
             )
 
+            lyric_text = f" {lyric_text.strip()} " #add padding
+
             lyric_widget = ctk.CTkLabel(self.root,text=lyric_text, font=(self.font,24,"bold"),anchor="w",wraplength=self.wraplength, justify=self.justify)
             starttime = cue.start_in_milliseconds
 
